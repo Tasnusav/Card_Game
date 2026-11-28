@@ -1,0 +1,1 @@
+enum DealerDealingPosition { first, last }

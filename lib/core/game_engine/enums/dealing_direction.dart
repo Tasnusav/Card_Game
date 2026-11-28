@@ -1,0 +1,1 @@
+enum DealingDirection { clockwise, counterClockwise }

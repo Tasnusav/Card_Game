@@ -1,0 +1,1 @@
+enum MarriageQualificationRoute { normalSets, dublees }

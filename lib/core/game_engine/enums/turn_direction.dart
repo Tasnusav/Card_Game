@@ -1,0 +1,1 @@
+enum TurnDirection { clockwise, counterClockwise }
