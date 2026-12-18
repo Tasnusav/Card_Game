@@ -77,6 +77,7 @@ class MarriageMaalRevealManager {
       clearResignedPlayerHands: true,
       clearInitialDealtCardIds: true,
       clearAdditionalCompletedCombinations: true,
+      clearPendingShows: true,
     );
   }
 

@@ -185,10 +185,12 @@ class MarriageGameCoordinator {
         gameState: _gameState,
       );
     }
+
     final result = showManager.processShow(
       currentState: _gameState,
       playerId: playerId,
       combinations: combinations,
+      playerHand: playerHand,
       firstRevealedMaal: firstRevealedMaal,
     );
 
@@ -394,6 +396,24 @@ class MarriageGameCoordinator {
       _gameState = _gameState.copyWith(
         maalPenaltyEligibleDiscardsByPlayer: updatedMaalDiscards,
       );
+    }
+
+    // Complete a pending Round 1 show after the player discards.
+    if (result.success &&
+        _gameState.pendingShowsByPlayer.containsKey(playerId)) {
+      final handAfterDiscard = cardZoneManager.getPlayerHand(playerId);
+
+      if (handAfterDiscard.length == rules.cardsPerPlayer) {
+        final completion = showManager.completePendingShow(
+          currentState: _gameState,
+          playerId: playerId,
+          playerHand: handAfterDiscard,
+        );
+
+        if (completion.isSuccessful) {
+          _gameState = completion.gameState;
+        }
+      }
     }
 
     return result;
