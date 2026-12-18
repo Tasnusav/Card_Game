@@ -4,6 +4,7 @@ import 'models/marriage_combination.dart';
 import 'models/marriage_deal_result.dart';
 import 'models/marriage_maal.dart';
 import '../../../cards/models/cards.dart';
+import 'models/marriage_pending_show.dart';
 
 class MarriageGameState {
   // Deal-level phase. Individual player rounds are tracked separately.
@@ -11,7 +12,7 @@ class MarriageGameState {
 
   final MarriageMaal? maal;
   final String dealId;
-
+  final Map<String, MarriagePendingShow> pendingShowsByPlayer;
   final Set<String> qualifiedPlayerIds;
   final Set<String> playersWhoHaveSeenMaal;
   final Set<String> resignedPlayerIds;
@@ -45,6 +46,7 @@ class MarriageGameState {
 
   const MarriageGameState({
     required this.phase,
+    this.pendingShowsByPlayer = const {},
     this.maal,
     required this.dealId,
     this.qualifiedPlayerIds = const {},
@@ -122,8 +124,13 @@ class MarriageGameState {
     Map<String, List<MarriageCombination>>?
     additionalCompletedCombinationsByPlayer,
     bool clearAdditionalCompletedCombinations = false,
+    Map<String, MarriagePendingShow>? pendingShowsByPlayer,
+    bool clearPendingShows = false,
   }) {
     return MarriageGameState(
+      pendingShowsByPlayer: clearPendingShows
+          ? {}
+          : (pendingShowsByPlayer ?? this.pendingShowsByPlayer),
       phase: phase ?? this.phase,
       maal: clearMaal ? null : (maal ?? this.maal),
       dealId: dealId,

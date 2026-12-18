@@ -69,6 +69,20 @@ class MarriageDiscardService {
 
     final lockedCardIds = gameState.getLockedCardIds(playerId);
 
+    final pendingShow = gameState.pendingShowsByPlayer[playerId];
+
+    final pendingShowCardIds = pendingShow == null
+        ? <String>{}
+        : pendingShow.combinations
+              .expand((combination) => combination.cards)
+              .map((card) => card.id)
+              .toSet();
+
+    if (pendingShowCardIds.contains(selectedCard.id)) {
+      return CardMovementResult.failure(
+        'You cannot discard a card used in your submitted show.',
+      );
+    }
     if (lockedCardIds.contains(selectedCard.id)) {
       return CardMovementResult.failure(
         'You cannot discard a card from your locked combinations.',

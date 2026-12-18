@@ -39,6 +39,7 @@ import '../state/marriage_ui_state.dart';
 import '../utils/marriage_card_display_helper.dart';
 import '../utils/marriage_combination_helper.dart';
 import 'marriage_bot_manager.dart';
+import '../../core/games/implementations/marriage/validators/marriage_player_hand_validator.dart';
 
 /// Central UI controller bridging the Flutter Marriage UI with `lib/core`.
 ///
@@ -356,6 +357,7 @@ class MarriageGameController extends ChangeNotifier {
         combinationValidator: combinationValidator,
       ),
       maalRevealManager: const MarriageMaalRevealManager(),
+      handValidator: const MarriagePlayerHandValidator(),
     );
 
     final roundTwoCompletionManager = MarriageRoundTwoCompletionManager(
@@ -488,6 +490,12 @@ class MarriageGameController extends ChangeNotifier {
   }
 
   String? submitInitialShow(List<MarriageCombination> combinations) {
+    // print(
+    //   'HUMAN HAND COUNT: ${_cardZoneManager.getPlayerHand(humanPlayerId).length}',
+    // );
+    // print(
+    //   'HAS SEEN MAAL: ${_coordinator.gameState.playersWhoHaveSeenMaal.contains(humanPlayerId)}',
+    // );
     final result = _coordinator.showInitialSets(
       playerId: humanPlayerId,
       combinations: combinations,
@@ -501,7 +509,7 @@ class MarriageGameController extends ChangeNotifier {
       modalCardIds: const {},
       clearSelectedCard: true,
     );
-    showBanner('Qualified for Round 2! Maal revealed.');
+    showBanner('Show submitted successfully! Discard one card to reveal Maal.',);
     notifyListeners();
     return null;
   }
