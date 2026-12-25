@@ -346,6 +346,25 @@ class MarriageGameCoordinator {
   // DISCARDING
   // --------------------------------------------------
 
+  /// Read-only check whether [playerId] can legally discard [cardId] right now.
+  GameRuleValidationResult validateDiscardCard({
+    required String playerId,
+    required String cardId,
+  }) {
+    if (_gameState.isDealFinished) {
+      return const GameRuleValidationResult.invalid(
+        'The deal has already ended.',
+      );
+    }
+
+    return discardService.validateDiscardCard(
+      rules: rules,
+      gameState: _gameState,
+      playerId: playerId,
+      cardId: cardId,
+    );
+  }
+
   CardMovementResult discardCard({
     required String playerId,
     required String cardId,
