@@ -4,6 +4,7 @@ import '../../../../game_engine/managers/turn_manager.dart';
 import '../../../../game_engine/models/game_rules.dart';
 import '../../../../game_engine/services/card_movement_result.dart';
 import '../../../../game_engine/services/card_movement_service.dart';
+import '../../../../game_engine/validators/game_rule_validation_result.dart';
 import '../managers/marriage_maal_manager.dart';
 import '../managers/marriage_turn_progress_manager.dart';
 import '../managers/marriage_turn_rules.dart';
@@ -24,7 +25,8 @@ class MarriageDiscardService {
     required this.turnProgressManager,
   });
 
-  CardMovementResult discardCard({
+  /// Validates whether [cardId] can be discarded by [playerId] without mutating state.
+  GameRuleValidationResult validateDiscardCard({
     required GameRules rules,
     required MarriageGameState gameState,
     required String playerId,
@@ -37,13 +39,11 @@ class MarriageDiscardService {
     );
 
     if (!turnValidation.isValid) {
-      return CardMovementResult.failure(
-        turnValidation.reason ?? 'Invalid player turn.',
-      );
+      return turnValidation;
     }
 
     if (!turnProgressManager.canDiscard(playerId)) {
-      return CardMovementResult.failure(
+      return const GameRuleValidationResult.invalid(
         'You must draw exactly one card before discarding.',
       );
     }
@@ -52,7 +52,7 @@ class MarriageDiscardService {
     final expectedHandSize = rules.cardsPerPlayer + 1;
 
     if (playerHand.length != expectedHandSize) {
-      return CardMovementResult.failure(
+      return GameRuleValidationResult.invalid(
         'You must have exactly $expectedHandSize cards before discarding.',
       );
     }
@@ -60,15 +60,13 @@ class MarriageDiscardService {
     final selectedCards = playerHand.where((card) => card.id == cardId);
 
     if (selectedCards.isEmpty) {
-      return CardMovementResult.failure(
+      return const GameRuleValidationResult.invalid(
         'You do not have this card in your hand.',
       );
     }
 
     final selectedCard = selectedCards.first;
-
     final lockedCardIds = gameState.getLockedCardIds(playerId);
-
     final pendingShow = gameState.pendingShowsByPlayer[playerId];
 
     final pendingShowCardIds = pendingShow == null
@@ -79,12 +77,12 @@ class MarriageDiscardService {
               .toSet();
 
     if (pendingShowCardIds.contains(selectedCard.id)) {
-      return CardMovementResult.failure(
+      return const GameRuleValidationResult.invalid(
         'You cannot discard a card used in your submitted show.',
       );
     }
     if (lockedCardIds.contains(selectedCard.id)) {
-      return CardMovementResult.failure(
+      return const GameRuleValidationResult.invalid(
         'You cannot discard a card from your locked combinations.',
       );
     }
@@ -93,7 +91,7 @@ class MarriageDiscardService {
 
     if (selectedCard.rank == CardRank.joker ||
         selectedCard.rank == CardRank.superman) {
-      return CardMovementResult.failure(
+      return const GameRuleValidationResult.invalid(
         'You cannot discard Joker or Superman after seeing Maal.',
       );
     }
@@ -102,16 +100,40 @@ class MarriageDiscardService {
       final maal = gameState.maal;
 
       if (maal == null) {
-        return CardMovementResult.failure('Maal information is missing.');
+        return const GameRuleValidationResult.invalid(
+          'Maal information is missing.',
+        );
       }
 
       final maalManager = MarriageMaalManager(maal: maal);
 
       if (maalManager.isMaal(selectedCard)) {
-        return CardMovementResult.failure(
+        return const GameRuleValidationResult.invalid(
           'You cannot discard a Maal card after seeing Maal.',
         );
       }
+    }
+
+    return const GameRuleValidationResult.valid();
+  }
+
+  CardMovementResult discardCard({
+    required GameRules rules,
+    required MarriageGameState gameState,
+    required String playerId,
+    required String cardId,
+  }) {
+    final validation = validateDiscardCard(
+      rules: rules,
+      gameState: gameState,
+      playerId: playerId,
+      cardId: cardId,
+    );
+
+    if (!validation.isValid) {
+      return CardMovementResult.failure(
+        validation.reason ?? 'Invalid card discard.',
+      );
     }
 
     final result = cardMovementService.discardCards(

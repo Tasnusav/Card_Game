@@ -2,10 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../models/marriage_card_view_model.dart';
 import '../../theme/marriage_colors.dart';
-// import '../../theme/marriage_text_styles.dart';
 import '../cards/playing_card.dart';
 
-/// Interactive discard pile with drop-to-discard, tap-to-pickup,
+/// Interactive discard pile with adaptive drop-to-discard, tap-to-pickup,
 /// and drag-to-hand support.
 class DiscardPileWidget extends StatefulWidget {
   final MarriageCardViewModel? topCard;
@@ -15,7 +14,13 @@ class DiscardPileWidget extends StatefulWidget {
   final bool canDragPickup;
   final double cardWidth;
   final VoidCallback? onTap;
-  final void Function(String cardId)? onCardDropped;
+  final bool Function(String cardId)? canAcceptCard;
+  final bool Function(String cardId)? onCardDropped;
+  final int? Function()? onTryBeginInteraction;
+  final void Function(int? token)? onEndInteraction;
+  final void Function(Offset globalPosition)? onDragPointerMove;
+  final void Function(CardDragPayload payload, Offset releaseTopLeft)?
+  onPickupDragCanceled;
 
   const DiscardPileWidget({
     super.key,
@@ -26,7 +31,12 @@ class DiscardPileWidget extends StatefulWidget {
     this.canDragPickup = false,
     this.cardWidth = 48,
     this.onTap,
+    this.canAcceptCard,
     this.onCardDropped,
+    this.onTryBeginInteraction,
+    this.onEndInteraction,
+    this.onDragPointerMove,
+    this.onPickupDragCanceled,
   });
 
   @override
@@ -39,6 +49,10 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
     vsync: this,
     duration: const Duration(milliseconds: 900),
   );
+
+  int? _activeToken;
+  CardDragPayload? _activePayload;
+  bool _dragHandled = false;
 
   @override
   void initState() {
@@ -58,8 +72,36 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
 
   @override
   void dispose() {
+    if (_activeToken != null) {
+      widget.onEndInteraction?.call(_activeToken);
+      _activeToken = null;
+    }
     _pulse.dispose();
     super.dispose();
+  }
+
+  void _handleDragEnd({
+    required bool wasAccepted,
+    required Offset releaseTopLeft,
+  }) {
+    if (_dragHandled) return;
+    _dragHandled = true;
+
+    final payload = _activePayload;
+    final token = _activeToken;
+    _activePayload = null;
+    _activeToken = null;
+
+    if (payload == null) {
+      widget.onEndInteraction?.call(token);
+      return;
+    }
+
+    if (!wasAccepted) {
+      widget.onPickupDragCanceled?.call(payload, releaseTopLeft);
+    } else {
+      widget.onEndInteraction?.call(token);
+    }
   }
 
   @override
@@ -67,13 +109,13 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
     final w = widget.cardWidth;
     final h = w * 1.42;
 
-    Widget buildBody(bool hovering) {
-      final isHighlighted = widget.highlightForPickup || hovering;
+    Widget buildBody({required bool hoveringValid, required bool hoveringInvalid}) {
+      final isHighlighted = widget.highlightForPickup || hoveringValid;
       return AnimatedBuilder(
         animation: _pulse,
         builder: (_, child) {
           final glowAlpha = isHighlighted
-              ? (hovering ? 1.0 : (0.5 + 0.5 * _pulse.value))
+              ? (hoveringValid ? 1.0 : (0.5 + 0.5 * _pulse.value))
               : 0.0;
           return Container(
             width: w + 6,
@@ -81,17 +123,31 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
             alignment: Alignment.center,
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(w * 0.14),
-              boxShadow: isHighlighted
+              border: hoveringInvalid
+                  ? Border.all(color: MarriageColors.murderedRed, width: 2)
+                  : null,
+              color: hoveringInvalid
+                  ? MarriageColors.murderedRed.withAlpha(42)
+                  : null,
+              boxShadow: hoveringInvalid
                   ? [
                       BoxShadow(
-                        color: MarriageColors.goldGlowBright.withAlpha(
-                          (160 * glowAlpha).round(),
-                        ),
+                        color: MarriageColors.murderedRed.withAlpha(150),
                         blurRadius: 14,
                         spreadRadius: 1,
                       ),
                     ]
-                  : null,
+                  : (isHighlighted
+                        ? [
+                            BoxShadow(
+                              color: MarriageColors.goldGlowBright.withAlpha(
+                                (160 * glowAlpha).round(),
+                              ),
+                              blurRadius: 14,
+                              spreadRadius: 1,
+                            ),
+                          ]
+                        : null),
             ),
             child: child,
           );
@@ -103,14 +159,18 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(w * 0.12),
                   border: Border.all(
-                    color: hovering
-                        ? MarriageColors.brightGold
-                        : MarriageColors.metallicGold.withAlpha(90),
-                    width: hovering ? 2 : 1,
+                    color: hoveringInvalid
+                        ? MarriageColors.murderedRed
+                        : (hoveringValid
+                              ? MarriageColors.brightGold
+                              : MarriageColors.metallicGold.withAlpha(90)),
+                    width: (hoveringValid || hoveringInvalid) ? 2 : 1,
                   ),
-                  color: hovering
-                      ? MarriageColors.goldGlow.withAlpha(45)
-                      : Colors.black.withAlpha(70),
+                  color: hoveringInvalid
+                      ? MarriageColors.murderedRed.withAlpha(40)
+                      : (hoveringValid
+                            ? MarriageColors.goldGlow.withAlpha(45)
+                            : Colors.black.withAlpha(70)),
                 ),
                 alignment: Alignment.center,
                 child: const Text(
@@ -131,14 +191,59 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
     }
 
     Widget target = DragTarget<String>(
-      onWillAcceptWithDetails: (_) => widget.canAcceptDrop,
+      onWillAcceptWithDetails: (d) {
+        if (!widget.canAcceptDrop) return false;
+        return widget.canAcceptCard?.call(d.data) ?? true;
+      },
       onAcceptWithDetails: (d) => widget.onCardDropped?.call(d.data),
-      builder: (_, candidates, _) => buildBody(candidates.isNotEmpty),
+      builder: (_, candidates, rejected) => Padding(
+        padding: const EdgeInsets.all(4),
+        child: buildBody(
+          hoveringValid: candidates.isNotEmpty,
+          hoveringInvalid: rejected.isNotEmpty,
+        ),
+      ),
     );
 
     if (widget.canDragPickup && widget.topCard != null) {
-      target = Draggable<Object>(
-        data: 'discard',
+      final token = _activeToken ?? -1;
+      target = Draggable<CardDragPayload>(
+        data:
+            _activePayload ??
+            CardDragPayload(
+              source: CardDragSource.discard,
+              dragToken: token,
+              expectedCardId: widget.topCard!.id,
+            ),
+        maxSimultaneousDrags: 1,
+        onDragStarted: () {
+          final acquired = widget.onTryBeginInteraction?.call();
+          if (acquired == null) {
+            _activeToken = null;
+            _activePayload = null;
+            _dragHandled = true;
+            return;
+          }
+          _dragHandled = false;
+          _activeToken = acquired;
+          _activePayload = CardDragPayload(
+            source: CardDragSource.discard,
+            dragToken: acquired,
+            expectedCardId: widget.topCard!.id,
+          );
+        },
+        onDragUpdate: (details) {
+          if (_activePayload == null) return;
+          widget.onDragPointerMove?.call(details.globalPosition);
+        },
+        onDragEnd: (details) => _handleDragEnd(
+          wasAccepted: details.wasAccepted,
+          releaseTopLeft: details.offset,
+        ),
+        onDraggableCanceled: (_, offset) => _handleDragEnd(
+          wasAccepted: false,
+          releaseTopLeft: offset,
+        ),
         feedback: Material(
           color: Colors.transparent,
           child: Transform.scale(
@@ -163,10 +268,6 @@ class _DiscardPileWidgetState extends State<DiscardPileWidget>
         children: [
           target,
           const SizedBox(height: 3),
-          // Text(
-          //   'Discard (${widget.count})',
-          //   style: MarriageTextStyles.pileLabel,
-          // ),
         ],
       ),
     );

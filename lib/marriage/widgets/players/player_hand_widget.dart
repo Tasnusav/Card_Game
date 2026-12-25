@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/cards/models/cards.dart' as core;
 import '../../../core/games/implementations/marriage/models/marriage_maal.dart';
+import '../../models/marriage_card_view_model.dart';
 import '../../theme/marriage_colors.dart';
 import '../../utils/marriage_card_display_helper.dart';
 import '../cards/card_selection_widget.dart';
@@ -22,7 +23,14 @@ class CardHandView extends StatefulWidget {
   final void Function(String cardId) onSelect;
   final void Function(String movedId, String targetId) onReorder;
   final void Function(String cardId)? onDiscard;
-  final void Function(String source)? onDrawDrop;
+  final void Function(CardDragPayload payload, int insertIndex, Offset fingerPos)?
+  onPileDrop;
+  final int? Function()? onTryBeginInteraction;
+  final void Function(int? token)? onEndInteraction;
+  final void Function(Offset globalPosition)? onDragPointerMove;
+  final void Function(String cardId, Rect fromRect, Rect toRect)?
+  onHandCardReturn;
+  final Offset? Function()? getLatestPointerPosition;
 
   const CardHandView({
     super.key,
@@ -36,56 +44,182 @@ class CardHandView extends StatefulWidget {
     required this.onSelect,
     required this.onReorder,
     this.onDiscard,
-    this.onDrawDrop,
+    this.onPileDrop,
+    this.onTryBeginInteraction,
+    this.onEndInteraction,
+    this.onDragPointerMove,
+    this.onHandCardReturn,
+    this.getLatestPointerPosition,
   });
 
   @override
-  State<CardHandView> createState() => _CardHandViewState();
+  State<CardHandView> createState() => CardHandViewState();
 }
 
-class _CardHandViewState extends State<CardHandView> {
+class CardHandViewState extends State<CardHandView> {
   String? _draggingId;
   String? _hoverTargetId;
-  bool _isDragging = false;
+  int? _draggingToken;
+  int? _pileHoverIndex;
+  double _lastAvailWidth = 0;
   final ScrollController _scroll = ScrollController();
 
   @override
   void dispose() {
+    if (_draggingToken != null) {
+      widget.onEndInteraction?.call(_draggingToken);
+      _draggingToken = null;
+    }
     _scroll.dispose();
     super.dispose();
   }
 
   double get _cardHeight => widget.cardWidth * 1.42;
 
+  ({double step, double totalW, double startX, double avail}) _metricsFor(
+    int count,
+    double maxWidth,
+  ) {
+    final avail = math.max(widget.cardWidth, maxWidth - 24);
+    final maxStep = widget.cardWidth * 0.9;
+    final minExposed = math.max(20.0, widget.cardWidth * 0.42);
+    final step = count <= 1
+        ? widget.cardWidth
+        : ((avail - widget.cardWidth) / (count - 1))
+              .clamp(minExposed, maxStep)
+              .toDouble();
+    final totalW = count <= 0 ? 0.0 : widget.cardWidth + (count - 1) * step;
+    final startX = math.max(0.0, (avail - totalW) / 2);
+    return (step: step, totalW: totalW, startX: startX, avail: avail);
+  }
+
+  /// Maps any global screen [globalPosition] (finger coordinate) to an exact
+  /// insertion index `[0..cards.length]`, accounting for scroll & overlap.
+  int insertionIndexForGlobalPosition(Offset globalPosition) {
+    final n = widget.cards.length;
+    if (n == 0) return 0;
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return n;
+
+    final local = box.globalToLocal(globalPosition);
+    final scrollOffset = _scroll.hasClients ? _scroll.offset : 0.0;
+    final maxWidth = _lastAvailWidth > 0 ? _lastAvailWidth : box.size.width;
+    final m = _metricsFor(n, maxWidth);
+
+    final contentX = local.dx - 12.0 + scrollOffset - m.startX;
+    final raw = ((contentX - widget.cardWidth * 0.5) / m.step).round();
+    return raw.clamp(0, n);
+  }
+
+  /// Computes the global [Rect] for a card at [index] in a hand of [projectedCount].
+  Rect? slotGlobalRectForIndex(int index, {int? projectedCount}) {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+
+    final count = projectedCount ?? widget.cards.length;
+    if (count <= 0) return null;
+    final clampedIdx = index.clamp(0, count - 1);
+    final maxWidth = _lastAvailWidth > 0 ? _lastAvailWidth : box.size.width;
+    final m = _metricsFor(count, maxWidth);
+    final scrollOffset = _scroll.hasClients ? _scroll.offset : 0.0;
+
+    final localLeft = 12.0 + m.startX + clampedIdx * m.step - scrollOffset;
+    final localTop = box.size.height - 8.0 - _cardHeight;
+    final topLeft = box.localToGlobal(Offset(localLeft, localTop));
+    return topLeft & Size(widget.cardWidth, _cardHeight);
+  }
+
+  Rect? cardGlobalRect(String cardId) {
+    final idx = widget.cards.indexWhere((c) => c.id == cardId);
+    if (idx == -1) return null;
+    return slotGlobalRectForIndex(idx);
+  }
+
+  void _finishHandDrag({
+    required String cardId,
+    required bool wasAccepted,
+    required Offset releaseTopLeft,
+  }) {
+    final token = _draggingToken;
+
+    setState(() {
+      _draggingId = null;
+      _hoverTargetId = null;
+      _draggingToken = null;
+    });
+
+    widget.onEndInteraction?.call(token);
+
+    if (!wasAccepted) {
+      final origRect = cardGlobalRect(cardId);
+      if (origRect != null) {
+        final fromRect = releaseTopLeft & Size(widget.cardWidth, _cardHeight);
+        if ((fromRect.center - origRect.center).distance > 14.0) {
+          widget.onHandCardReturn?.call(cardId, fromRect, origRect);
+        }
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final n = widget.cards.length;
+    final handContainerHeight = _cardHeight + 24;
+
     if (n == 0) {
-      return SizedBox(height: _cardHeight + 16);
+      return DragTarget<CardDragPayload>(
+        onWillAcceptWithDetails: (_) => true,
+        onAcceptWithDetails: (d) {
+          final finger =
+              widget.getLatestPointerPosition?.call() ?? d.offset;
+          widget.onPileDrop?.call(d.data, 0, finger);
+        },
+        builder: (context, candidates, _) => SizedBox(height: handContainerHeight),
+      );
     }
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        final avail = constraints.maxWidth - 24;
-        final maxStep = widget.cardWidth * 0.9;
-        final minExposed = math.max(20.0, widget.cardWidth * 0.42);
-        final step = n <= 1
-            ? widget.cardWidth
-            : ((avail - widget.cardWidth) / (n - 1)).clamp(minExposed, maxStep);
-        final totalW = widget.cardWidth + (n - 1) * step;
+        _lastAvailWidth = constraints.maxWidth;
+        final m = _metricsFor(n, constraints.maxWidth);
 
-        return DragTarget<Object>(
-          onWillAcceptWithDetails: (d) =>
-              d.data == 'stock' || d.data == 'discard',
-          onAcceptWithDetails: (d) {
-            if (d.data is String) {
-              widget.onDrawDrop?.call(d.data as String);
+        return DragTarget<CardDragPayload>(
+          onWillAcceptWithDetails: (d) {
+            final finger =
+                widget.getLatestPointerPosition?.call() ??
+                (d.offset + Offset(widget.cardWidth / 2, _cardHeight / 2));
+            final idx = insertionIndexForGlobalPosition(finger);
+            if (_pileHoverIndex != idx) {
+              setState(() => _pileHoverIndex = idx);
             }
+            return true;
+          },
+          onMove: (d) {
+            final finger =
+                widget.getLatestPointerPosition?.call() ??
+                (d.offset + Offset(widget.cardWidth / 2, _cardHeight / 2));
+            final idx = insertionIndexForGlobalPosition(finger);
+            if (_pileHoverIndex != idx) {
+              setState(() => _pileHoverIndex = idx);
+            }
+          },
+          onLeave: (_) {
+            if (_pileHoverIndex != null) {
+              setState(() => _pileHoverIndex = null);
+            }
+          },
+          onAcceptWithDetails: (d) {
+            final finger =
+                widget.getLatestPointerPosition?.call() ??
+                (d.offset + Offset(widget.cardWidth / 2, _cardHeight / 2));
+            final idx = insertionIndexForGlobalPosition(finger);
+            setState(() => _pileHoverIndex = null);
+            widget.onPileDrop?.call(d.data, idx, finger);
           },
           builder: (context, candidates, _) {
             final hoverDraw = candidates.isNotEmpty;
             return Container(
-              height: _cardHeight + 16,
+              height: handContainerHeight,
               decoration: hoverDraw
                   ? BoxDecoration(
                       borderRadius: BorderRadius.circular(12),
@@ -99,13 +233,13 @@ class _CardHandViewState extends State<CardHandView> {
               child: SingleChildScrollView(
                 controller: _scroll,
                 scrollDirection: Axis.horizontal,
-                physics: _isDragging
+                physics: _draggingId != null
                     ? const NeverScrollableScrollPhysics()
                     : const BouncingScrollPhysics(),
                 padding: const EdgeInsets.symmetric(horizontal: 12),
                 child: SizedBox(
-                  width: math.max(totalW, avail),
-                  height: _cardHeight + 16,
+                  width: math.max(m.totalW, m.avail),
+                  height: handContainerHeight,
                   child: Stack(
                     clipBehavior: Clip.none,
                     alignment: Alignment.bottomLeft,
@@ -114,8 +248,8 @@ class _CardHandViewState extends State<CardHandView> {
                         _buildAnimatedCard(
                           widget.cards[i],
                           i,
-                          step,
-                          math.max(0.0, (avail - totalW) / 2),
+                          m.step,
+                          m.startX,
                         ),
                     ],
                   ),
@@ -149,7 +283,15 @@ class _CardHandViewState extends State<CardHandView> {
       visibleMaal: widget.visibleMaal,
     );
 
-    final shift = isHoverTarget && _draggingId != null ? 8.0 : 0.0;
+    double shift = 0.0;
+    if (_pileHoverIndex != null) {
+      if (index >= _pileHoverIndex!) {
+        shift = step * 0.72;
+      }
+    } else if (isHoverTarget && _draggingId != null) {
+      shift = 8.0;
+    }
+
     final left = startX + index * step + shift;
 
     // Actual card content. Keep this separate from the DragTarget.
@@ -188,22 +330,36 @@ class _CardHandViewState extends State<CardHandView> {
       },
     );
 
-    // Draggable card.
     final draggableChild = Draggable<String>(
       data: card.id,
       maxSimultaneousDrags: 1,
       onDragStarted: () {
+        final token = widget.onTryBeginInteraction?.call();
+        if (token == null) return;
         setState(() {
           _draggingId = card.id;
-          _isDragging = true;
+          _draggingToken = token;
         });
       },
-      onDragEnd: (_) {
-        setState(() {
-          _draggingId = null;
-          _hoverTargetId = null;
-          _isDragging = false;
-        });
+      onDragUpdate: (details) {
+        if (_draggingId != card.id) return;
+        widget.onDragPointerMove?.call(details.globalPosition);
+      },
+      onDragEnd: (details) {
+        if (_draggingId != card.id) return;
+        _finishHandDrag(
+          cardId: card.id,
+          wasAccepted: details.wasAccepted,
+          releaseTopLeft: details.offset,
+        );
+      },
+      onDraggableCanceled: (_, offset) {
+        if (_draggingId != card.id) return;
+        _finishHandDrag(
+          cardId: card.id,
+          wasAccepted: false,
+          releaseTopLeft: offset,
+        );
       },
       feedback: Material(
         color: Colors.transparent,
@@ -217,14 +373,16 @@ class _CardHandViewState extends State<CardHandView> {
           ),
         ),
       ),
-      childWhenDragging: Opacity(
-        opacity: 0.25,
-        child: PlayingCardWidget(
-          card: viewModel,
-          width: widget.cardWidth,
-          badge: badge,
-        ),
-      ),
+      childWhenDragging: _draggingId == card.id
+          ? Opacity(
+              opacity: 0.25,
+              child: PlayingCardWidget(
+                card: viewModel,
+                width: widget.cardWidth,
+                badge: badge,
+              ),
+            )
+          : cardBody,
       child: cardBody,
     );
 

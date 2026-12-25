@@ -42,3 +42,20 @@ class MarriageCardViewModel {
     isRed: false,
   );
 }
+
+/// Source pile for a drag-to-hand operation.
+enum CardDragSource { stock, discard }
+
+/// Typed drag payload for pile-to-hand drags so they never collide with
+/// hand-card `String` drags.
+class CardDragPayload {
+  final CardDragSource source;
+  final int dragToken;
+  final String? expectedCardId;
+
+  const CardDragPayload({
+    required this.source,
+    required this.dragToken,
+    this.expectedCardId,
+  });
+}

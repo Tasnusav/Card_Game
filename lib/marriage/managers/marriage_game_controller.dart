@@ -8,6 +8,7 @@ import '../../core/cards/models/cards.dart' as core;
 import '../../core/game_engine/enums/player_type.dart';
 import '../../core/game_engine/managers/game_manager.dart';
 import '../../core/game_engine/services/card_movement_service.dart';
+import '../../core/game_engine/validators/game_rule_validation_result.dart';
 import '../../core/game_engine/validators/game_rule_validator.dart';
 import '../../core/games/implementations/marriage/enums/marriage_phase.dart';
 import '../../core/games/implementations/marriage/enums/marriage_qualification_route.dart';
@@ -69,6 +70,8 @@ class MarriageGameController extends ChangeNotifier {
   Timer? _bannerTimer;
   int _dealCounter = 1;
   bool _disposed = false;
+  int _nextInteractionToken = 1;
+  int? _activeInteractionToken;
   List<List<String>>? _sequenceDraftCardIds;
   List<List<String>>? _dubleeDraftCardIds;
 
@@ -133,6 +136,37 @@ class MarriageGameController extends ChangeNotifier {
   int get stockCount => _cardZoneManager.drawPileCount;
   int get discardCount => _cardZoneManager.discardPileCount;
   core.Card? get topDiscardCard => _cardZoneManager.topDiscard?.card;
+
+  /// Read-only peek at the exact next card to be drawn from the draw pile.
+  /// Does not remove the card or alter its zone.
+  core.Card? get topDrawCard =>
+      _cardZoneManager.drawPile.isEmpty ? null : _cardZoneManager.drawPile.last;
+
+  bool get isInteractionLocked => _activeInteractionToken != null;
+  int? get activeInteractionToken => _activeInteractionToken;
+
+  /// Acquires the single-interaction lock for a drag or tap card transfer.
+  /// Returns a unique token on success, or `null` if another interaction is active.
+  int? tryBeginCardInteraction() {
+    if (_disposed || _activeInteractionToken != null) return null;
+    final token = _nextInteractionToken++;
+    _activeInteractionToken = token;
+    return token;
+  }
+
+  /// Releases the single-interaction lock if [token] owns it.
+  void endCardInteraction(int? token) {
+    if (token == null || _activeInteractionToken != token) return;
+    _activeInteractionToken = null;
+  }
+
+  /// Authoritative read-only check from core whether [cardId] can be discarded.
+  GameRuleValidationResult validateDiscardCard(String cardId) {
+    return _coordinator.validateDiscardCard(
+      playerId: humanPlayerId,
+      cardId: cardId,
+    );
+  }
 
   List<core.Card> get humanHandOrdered {
     final lockedIds = humanLockedCardIds;
@@ -424,50 +458,129 @@ class MarriageGameController extends ChangeNotifier {
   // HUMAN PLAYER ACTIONS (ALL DELEGATE TO CORE)
   // ---------------------------------------------------------------------------
 
-  void drawFromDeck() {
-    final result = _coordinator.drawFromDeck(playerId: humanPlayerId);
-    if (!result.success) {
-      showBanner(result.message);
-      return;
+  core.Card? drawFromDeck({
+    int? insertIndex,
+    String? expectedCardId,
+    int? interactionToken,
+  }) {
+    if (interactionToken != null &&
+        _activeInteractionToken != null &&
+        _activeInteractionToken != interactionToken) {
+      return null;
     }
-    _syncHandOrder();
-    if (result.cards.isNotEmpty) {
-      _uiState = _uiState.copyWith(selectedCardId: result.cards.first.id);
+    if (interactionToken == null && _activeInteractionToken != null) {
+      return null;
     }
-    notifyListeners();
+
+    final ownedToken = interactionToken ?? tryBeginCardInteraction();
+    if (ownedToken == null) return null;
+
+    try {
+      if (expectedCardId != null && topDrawCard?.id != expectedCardId) {
+        showBanner('Draw pile changed before card could be drawn.');
+        return null;
+      }
+
+      final result = _coordinator.drawFromDeck(playerId: humanPlayerId);
+      if (!result.success) {
+        showBanner(result.message);
+        return null;
+      }
+
+      final drawn = result.cards.isNotEmpty ? result.cards.first : null;
+      _syncHandOrder(
+        insertedCardId: drawn?.id,
+        insertIndex: insertIndex,
+      );
+      if (drawn != null) {
+        _uiState = _uiState.copyWith(selectedCardId: drawn.id);
+      }
+      notifyListeners();
+      return drawn;
+    } finally {
+      endCardInteraction(ownedToken);
+    }
   }
 
-  void pickUpLatestDiscard() {
-    final result = _coordinator.pickUpLatestDiscard(playerId: humanPlayerId);
-    if (!result.success) {
-      showBanner(result.message);
-      return;
+  core.Card? pickUpLatestDiscard({
+    int? insertIndex,
+    String? expectedCardId,
+    int? interactionToken,
+  }) {
+    if (interactionToken != null &&
+        _activeInteractionToken != null &&
+        _activeInteractionToken != interactionToken) {
+      return null;
     }
-    _syncHandOrder();
-    if (result.cards.isNotEmpty) {
-      _uiState = _uiState.copyWith(selectedCardId: result.cards.first.id);
+    if (interactionToken == null && _activeInteractionToken != null) {
+      return null;
     }
-    notifyListeners();
+
+    final ownedToken = interactionToken ?? tryBeginCardInteraction();
+    if (ownedToken == null) return null;
+
+    try {
+      if (expectedCardId != null && topDiscardCard?.id != expectedCardId) {
+        showBanner('Discard pile changed before card could be picked up.');
+        return null;
+      }
+
+      final result = _coordinator.pickUpLatestDiscard(playerId: humanPlayerId);
+      if (!result.success) {
+        showBanner(result.message);
+        return null;
+      }
+
+      final picked = result.cards.isNotEmpty ? result.cards.first : null;
+      _syncHandOrder(
+        insertedCardId: picked?.id,
+        insertIndex: insertIndex,
+      );
+      if (picked != null) {
+        _uiState = _uiState.copyWith(selectedCardId: picked.id);
+      }
+      notifyListeners();
+      return picked;
+    } finally {
+      endCardInteraction(ownedToken);
+    }
   }
 
   bool _endingHumanTurn = false;
 
-  void discardCard(String cardId) {
-    if (humanLockedCardIds.contains(cardId)) {
-      showBanner('That card is already shown and cannot be discarded.');
-      return;
+  bool discardCard(String cardId, {int? interactionToken}) {
+    if (interactionToken != null &&
+        _activeInteractionToken != null &&
+        _activeInteractionToken != interactionToken) {
+      return false;
     }
-    final result = _coordinator.discardCard(
-      playerId: humanPlayerId,
-      cardId: cardId,
-    );
-    if (!result.success) {
-      showBanner(result.message);
-      return;
+    if (interactionToken == null && _activeInteractionToken != null) {
+      return false;
     }
-    _uiState = _uiState.copyWith(clearSelectedCard: true);
-    _syncHandOrder();
-    endHumanTurn();
+
+    final ownedToken = interactionToken ?? tryBeginCardInteraction();
+    if (ownedToken == null) return false;
+
+    try {
+      if (humanLockedCardIds.contains(cardId)) {
+        showBanner('That card is already shown and cannot be discarded.');
+        return false;
+      }
+      final result = _coordinator.discardCard(
+        playerId: humanPlayerId,
+        cardId: cardId,
+      );
+      if (!result.success) {
+        showBanner(result.message);
+        return false;
+      }
+      _uiState = _uiState.copyWith(clearSelectedCard: true);
+      _syncHandOrder();
+      endHumanTurn();
+      return true;
+    } finally {
+      endCardInteraction(ownedToken);
+    }
   }
 
   void endHumanTurn() {
@@ -604,7 +717,7 @@ class MarriageGameController extends ChangeNotifier {
     });
   }
 
-  void _syncHandOrder() {
+  void _syncHandOrder({String? insertedCardId, int? insertIndex}) {
     final lockedIds = humanLockedCardIds;
     final currentIds = _cardZoneManager
         .getPlayerHand(humanPlayerId)
@@ -612,6 +725,13 @@ class MarriageGameController extends ChangeNotifier {
         .map((c) => c.id)
         .toSet();
     final kept = _uiState.handOrderIds.where(currentIds.contains).toList();
+    if (insertedCardId != null &&
+        insertIndex != null &&
+        currentIds.contains(insertedCardId)) {
+      kept.remove(insertedCardId);
+      final clampedIndex = insertIndex.clamp(0, kept.length);
+      kept.insert(clampedIndex, insertedCardId);
+    }
     for (final id in currentIds) {
       if (!kept.contains(id)) kept.add(id);
     }
